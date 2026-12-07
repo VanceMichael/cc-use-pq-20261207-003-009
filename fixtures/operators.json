@@ -1,0 +1,76 @@
+{
+  "accounts": [
+    {
+      "actor": {
+        "id": "admin",
+        "role": "administrator",
+        "station": null,
+        "customer": null
+      },
+      "token": "local_demo_admin_001"
+    },
+    {
+      "actor": {
+        "id": "recv",
+        "role": "receiving",
+        "station": "east",
+        "customer": null
+      },
+      "token": "local_demo_recv_001"
+    },
+    {
+      "actor": {
+        "id": "planner",
+        "role": "planner",
+        "station": "east",
+        "customer": null
+      },
+      "token": "local_demo_plan_001"
+    },
+    {
+      "actor": {
+        "id": "review",
+        "role": "reviewer",
+        "station": "east",
+        "customer": null
+      },
+      "token": "local_demo_review_001"
+    },
+    {
+      "actor": {
+        "id": "finance",
+        "role": "finance",
+        "station": "east",
+        "customer": null
+      },
+      "token": "local_demo_finance_001"
+    },
+    {
+      "actor": {
+        "id": "buyer",
+        "role": "client",
+        "station": null,
+        "customer": "cargo"
+      },
+      "token": "local_demo_cargo_001"
+    },
+    {
+      "actor": {
+        "id": "air",
+        "role": "client",
+        "station": null,
+        "customer": "air"
+      },
+      "token": "local_demo_air_001"
+    },
+    {
+      "actor": {
+        "id": "foreign",
+        "role": "receiving",
+        "station": "west",
+        "customer": null
+      },
+      "token": "local_demo_other_001"
+    }
+  ]
+}
