@@ -33,17 +33,23 @@ function eligibility(state:State,entry:BatchEntry,agreement:Agreement,window:Win
   };
 }
 
-export function allocationCandidates(state:State,user:Actor,id:string){
-  const {demand}=present(state.demands,id);
-  permissions(user,['planner','administrator','reviewer'],demand.station);
+export function candidateSummary(state:State,demandId:string){
+  const {demand}=present(state.demands,demandId);
   const agreement=agreementFor(state,demand.agreement,demand.station,demand.month);
-  const current=demandBalance(state,id);
+  const current=demandBalance(state,demand.id);
   const monthClosed=[...state.statements.values()].some(s=>s.statement.station===demand.station&&s.statement.month===demand.month);
   const rows=[...state.batches.values()].filter(x=>x.batch.station===demand.station&&x.batch.month===demand.month)
     .map(entry=>eligibility(state,entry,agreement,{from:agreement.validFrom,to:agreement.validThrough}))
     .sort((a,b)=>Number(b.available>0)-Number(a.available>0)||ordered(a.batch,b.batch));
   const pool=monthClosed?0:sum(rows.map(row=>row.available),'所有可用供给');
   const maxCoverage=Math.min(pool,current.freeKg);
+  return {demand,agreement,current,monthClosed,rows,pool,maxCoverage};
+}
+
+export function allocationCandidates(state:State,user:Actor,id:string){
+  const {demand}=present(state.demands,id);
+  permissions(user,['planner','administrator','reviewer'],demand.station);
+  const {agreement,current,monthClosed,rows,pool,maxCoverage}=candidateSummary(state,id);
   return {
     demand:id,
     agreement:agreement.id,

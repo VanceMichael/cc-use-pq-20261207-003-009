@@ -12,7 +12,8 @@ export function empty():State{
     claims:new Map(),
     statements:new Map(),
     payments:new Map(),
-    paymentAdjustments:new Map()
+    paymentAdjustments:new Map(),
+    carryovers:new Map()
   };
 }
 
@@ -73,6 +74,40 @@ export function replay(state:State,event:Event,actor:string){
       const {value}=event;
       present(state.allocations,value.allocation).claim=value.id;
       state.claims.set(value.id,value);
+      break;
+    }
+    case 'carryover-registered': {
+      state.carryovers.set(event.value.id,{carryover:event.value});
+      break;
+    }
+    case 'carryover-confirmed': {
+      const entry=present(state.carryovers,event.carryover);
+      entry.carryover.status='confirmed';
+      entry.carryover.confirmed=event.value;
+      break;
+    }
+    case 'carryover-revoked': {
+      const entry=present(state.carryovers,event.carryover);
+      entry.carryover.status='revoked';
+      entry.carryover.revoked={
+        signer:event.value.signer,
+        at:event.value.at,
+        note:event.value.note,
+        reason:event.reason,
+        exitedKg:event.exitedKg,
+        issuedKg:event.issuedKg
+      };
+      break;
+    }
+    case 'carryover-expired': {
+      const entry=present(state.carryovers,event.carryover);
+      entry.carryover.status='expired';
+      entry.carryover.expired={
+        signer:event.value.signer,
+        at:event.value.at,
+        note:event.value.note,
+        expiredKg:event.expiredKg
+      };
       break;
     }
     case 'statement-issued': {

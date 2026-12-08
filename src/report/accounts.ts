@@ -2,13 +2,15 @@ import {digest} from '../core/canonical.js';
 import {ordered,present,product,requireValue,sum} from '../core/input.js';
 import {demandBalance} from '../business/claims.js';
 import {permissions,stationOf} from '../business/directory.js';
-import {supplyBalance} from '../business/supply.js';
+import {batchAccount,supplyBalance} from '../business/supply.js';
+import {carryUsage} from '../business/carryover.js';
 import type {Actor,State} from '../business/model.js';
 
 export function supplyView(state:State,user:Actor,id:string){
   const entry=present(state.batches,id);
   permissions(user,['administrator','receiving','planner','reviewer','finance'],entry.batch.station);
   const balance=supplyBalance(state,id);
+  const account=batchAccount(state,id);
   const checked=entry.certificate?present(state.certificates,entry.certificate):null;
   const assigned=[...state.allocations.values()].flatMap(hold=>{
     const matches=hold.allocation.items.filter(line=>line.batch===id);
@@ -16,6 +18,7 @@ export function supplyView(state:State,user:Actor,id:string){
       ...line,
       allocation:hold.allocation.id,
       demand:hold.allocation.demand,
+      carryover:hold.allocation.carryover??null,
       state:hold.releasedNote?'released':hold.claim?'issued':'reserved',
       releasedNote:hold.releasedNote,
       claim:hold.claim
@@ -28,7 +31,12 @@ export function supplyView(state:State,user:Actor,id:string){
     release:balance.certificate?.id??null,
     balance:{
       acceptedKg:balance.acceptedKg,heldKg:balance.heldKg,releasedKg:balance.releasedKg,
-      reservedKg:balance.reservedKg,claimedKg:balance.claimedKg,freeKg:balance.freeKg
+      reservedKg:balance.reservedKg,claimedKg:balance.claimedKg,freeKg:balance.freeKg,
+      carryOutKg:account.carryOutKg,carryReservedKg:account.carryReservedKg,
+      carryClaimedKg:account.carryClaimedKg,carryAvailableKg:account.carryAvailableKg,
+      terminalClaimedKg:account.terminalClaimedKg,
+      revokedExitedKg:account.revokedExitedKg,expiredZeroedKg:account.expiredZeroedKg,
+      carryBuckets:account.carryBuckets
     },
     allocations:assigned
   };
@@ -99,9 +107,36 @@ export function stationView(state:State,user:Actor,station:string,month:string){
   const directory=stationOf(state,station);
   const batches=[...state.batches.values()].filter(entry=>entry.batch.station===station&&entry.batch.month===month);
   const balances=batches.map(entry=>supplyBalance(state,entry.batch.id));
+  const accounts=batches.map(entry=>batchAccount(state,entry.batch.id));
   const demands=[...state.demands.values()].filter(entry=>entry.demand.station===station&&entry.demand.month===month);
   const claims=[...state.claims.values()].filter(claim=>claim.station===station&&claim.month===month);
   const statement=[...state.statements.values()].find(entry=>entry.statement.station===station&&entry.statement.month===month);
+  // 原月视角：本月批次上的结转划出、撤销退出与过期归零
+  const asSource={
+    carryOutKg:sum(accounts.map(x=>x.carryOutKg),'已结转锁定量'),
+    carryClaimedKg:sum(accounts.map(x=>x.carryClaimedKg),'结转内已发量'),
+    revokedExitedKg:sum(accounts.map(x=>x.revokedExitedKg),'撤销退出量'),
+    expiredZeroedKg:sum(accounts.map(x=>x.expiredZeroedKg),'过期归零量'),
+    terminalClaimedKg:sum(accounts.map(x=>x.terminalClaimedKg),'终结结转保留凭证量')
+  };
+  // 次月视角：指向本月的结转池及其被占用/发放情况；终结单的未发量不计入可用
+  const targetCarries=[...state.carryovers.values()].map(e=>e.carryover)
+    .filter(c=>c.station===station&&c.targetMonth===month);
+  const targetUsage=targetCarries.map(c=>({carry:c,usage:carryUsage(state,c)}));
+  const activeTarget=targetUsage.filter(x=>x.carry.status==='confirmed');
+  const asTarget={
+    orders:targetCarries.length,
+    carriedKg:sum(targetCarries.map(c=>c.kg),'结转池总量'),
+    reservedKg:sum(activeTarget.map(x=>x.usage.reservedKg),'结转池已预约量'),
+    claimedKg:sum(activeTarget.map(x=>x.usage.claimedKg),'结转池已发量'),
+    availableKg:sum(activeTarget.map(x=>Math.max(0,x.usage.availableKg)),'结转池剩余可用量'),
+    revokedExitedKg:sum(targetCarries.map(c=>c.revoked?.exitedKg??0),'撤销退出量'),
+    expiredZeroedKg:sum(targetCarries.map(c=>c.expired?.expiredKg??0),'过期归零量'),
+    pendingDifferenceKg:sum(targetCarries.filter(c=>c.status==='revoked')
+      .map(c=>c.revoked?.issuedKg??0),'撤销待核差额量'),
+    revokedOrders:targetCarries.filter(c=>c.status==='revoked').length,
+    expiredOrders:targetCarries.filter(c=>c.status==='expired').length
+  };
   return {
     station:directory.id,
     month,
@@ -116,6 +151,7 @@ export function stationView(state:State,user:Actor,station:string,month:string){
       issuedKg:sum(balances.map(x=>x.claimedKg),'已发量'),
       requestedKg:sum(demands.map(x=>x.demand.kg),'需求量')
     },
+    carry:{asSourceMonth:asSource,asTargetMonth:asTarget},
     estimateCents:sum(claims.map(x=>x.dueCents),'已发预计费用'),
     statement:statement?.statement.id??null
   };

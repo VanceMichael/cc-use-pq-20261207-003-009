@@ -1,6 +1,6 @@
-import {absent,day,fields,integer,label,period,present,ref,requireValue,selected,sum} from '../core/input.js';
+import {absent,day,fields,integer,label,ordered,period,present,ref,requireValue,selected,sum} from '../core/input.js';
 import {ensureOpen,permissions,stationOf} from './directory.js';
-import {pathways,type Batch,type BatchEntry,type Certificate,type Check,type Context,type Event,type Intake,type State} from './model.js';
+import {pathways,type Batch,type BatchEntry,type CarryStatus,type Certificate,type Check,type Context,type Event,type Intake,type State} from './model.js';
 
 export function measures(entry:BatchEntry){
   return {
@@ -118,6 +118,65 @@ export function releaseBatch(state:State,{actor}:Context,raw:unknown):Event[]{
 }
 
 export function supplyBalance(state:State,batch:string){
+  const account=batchAccount(state,batch);
+  // 保持既有七字段口径：结转划出通过 freeKg 收敛，结转链路的占用不重复计入
+  return {
+    certificate:account.certificate,
+    acceptedKg:account.acceptedKg,
+    heldKg:account.heldKg,
+    releasedKg:account.releasedKg,
+    reservedKg:account.reservedKg,
+    claimedKg:account.claimedKg,
+    freeKg:account.freeKg
+  };
+}
+
+export interface CarryBatchBucket {
+  carryover:string;
+  status:CarryStatus;
+  lineKg:number;
+  /** 结转份额内仍处于有效预约（未发）的量 */
+  reservedKg:number;
+  /** 结转份额内已经发放凭证的量 */
+  claimedKg:number;
+  /** 结转份额内尚未被预约或发放的量 */
+  availableKg:number;
+  /** 撤销后退出占用的未发量 */
+  exitedKg:number;
+  /** 过期归零的未发量 */
+  zeroedKg:number;
+}
+
+export interface BatchAccount {
+  certificate:Certificate|null;
+  acceptedKg:number;
+  heldKg:number;
+  releasedKg:number;
+  /** 原月常规占用：非结转链路、未发放的有效预约 */
+  reservedKg:number;
+  /** 原月常规已发凭证（不含结转链路） */
+  claimedKg:number;
+  /** 已确认结转在原批次上锁定的份额 */
+  carryOutKg:number;
+  carryReservedKg:number;
+  carryClaimedKg:number;
+  carryAvailableKg:number;
+  /** 撤销/过期结转下仍然保留的已发凭证量（当时事实） */
+  terminalClaimedKg:number;
+  revokedExitedKg:number;
+  expiredZeroedKg:number;
+  freeKg:number;
+  carryBuckets:CarryBatchBucket[];
+}
+
+/**
+ * 批次权益的完整 disposition。证书发布量 R 在任一时刻恰好拆分为：
+ * 常规未发占用 reserved、常规已发 claimed、已确认结转锁定 carryOut、
+ * 终结结转（撤销/过期）下保留的已发 terminalClaimed、
+ * 撤销退出 revokedExited、过期归零 expiredZeroed 与可用 free。
+ * 结转链路的预约/发放是 carryOut 内部的子状态，不再从批次余量重复扣减。
+ */
+export function batchAccount(state:State,batch:string):BatchAccount{
   const entry=present(state.batches,batch);
   const certificate=entry.releasedCertificate?present(state.certificates,entry.releasedCertificate).source:null;
   let reservedKg=0;
@@ -127,12 +186,64 @@ export function supplyBalance(state:State,batch:string){
     const line=hold.allocation.items.find(item=>item.batch===batch);
     if (!line) continue;
     requireValue(line.certificate===certificate?.id,'balance-certificate','分配和签收证书不一致',500);
+    if (hold.allocation.carryover) continue;
     if (hold.claim) claimedKg+=line.kg;
     else reservedKg+=line.kg;
   }
+  let carryOutKg=0;
+  let carryReservedKg=0;
+  let carryClaimedKg=0;
+  let carryAvailableKg=0;
+  let terminalClaimedKg=0;
+  let revokedExitedKg=0;
+  let expiredZeroedKg=0;
+  const carryBuckets:CarryBatchBucket[]=[];
+  for (const entryCarry of state.carryovers.values()){
+    const carry=entryCarry.carryover;
+    const line=carry.lines.find(item=>item.batch===batch);
+    if (!line) continue;
+    let insideReserved=0;
+    let insideClaimed=0;
+    for (const hold of state.allocations.values()){
+      if (hold.allocation.carryover!==carry.id||hold.releasedNote!==null) continue;
+      const item=hold.allocation.items.find(row=>row.batch===batch);
+      if (!item) continue;
+      requireValue(item.certificate===line.certificate,'balance-certificate','结转分配和结转来源证书不一致',500);
+      if (hold.claim) insideClaimed+=item.kg;
+      else insideReserved+=item.kg;
+    }
+    const used=insideReserved+insideClaimed;
+    requireValue(used<=line.kg,'carry-balance','结转链路分配超过已核对结转份额',500);
+    const bucket:CarryBatchBucket={
+      carryover:carry.id,status:carry.status,lineKg:line.kg,
+      reservedKg:insideReserved,claimedKg:insideClaimed,availableKg:line.kg-used,
+      exitedKg:0,zeroedKg:0
+    };
+    if (carry.status==='confirmed'){
+      carryOutKg+=line.kg;
+      carryReservedKg+=insideReserved;
+      carryClaimedKg+=insideClaimed;
+      carryAvailableKg+=line.kg-used;
+    } else if (carry.status==='revoked'){
+      terminalClaimedKg+=insideClaimed;
+      bucket.exitedKg=line.kg-insideClaimed;
+      revokedExitedKg+=line.kg-insideClaimed;
+    } else if (carry.status==='expired'){
+      terminalClaimedKg+=insideClaimed;
+      bucket.zeroedKg=line.kg-insideClaimed;
+      expiredZeroedKg+=line.kg-insideClaimed;
+    }
+    carryBuckets.push(bucket);
+  }
   const {accepted,held}=measures(entry);
   const releasedKg=certificate?.acceptedKg??0;
-  const freeKg=releasedKg-reservedKg-claimedKg;
+  const committed=reservedKg+claimedKg+carryOutKg+terminalClaimedKg+revokedExitedKg+expiredZeroedKg;
+  const freeKg=releasedKg-committed;
   requireValue(freeKg>=0,'balance-negative','批次权益账为负',500);
-  return {certificate,acceptedKg:accepted,heldKg:held,releasedKg,reservedKg,claimedKg,freeKg};
+  return {
+    certificate,acceptedKg:accepted,heldKg:held,releasedKg,
+    reservedKg,claimedKg,carryOutKg,carryReservedKg,carryClaimedKg,carryAvailableKg,
+    terminalClaimedKg,revokedExitedKg,expiredZeroedKg,freeKg,
+    carryBuckets:carryBuckets.sort((a,b)=>ordered(a.carryover,b.carryover))
+  };
 }

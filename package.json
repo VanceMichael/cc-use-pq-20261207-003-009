@@ -10,7 +10,8 @@
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "node dist/src/server.js",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "acceptance": "node dist/tests/acceptance.js"
+    "acceptance": "node dist/tests/acceptance.js && node dist/tests/carryover-acceptance.js",
+    "acceptance:carry": "node dist/tests/carryover-acceptance.js"
   },
   "devDependencies": {
     "@types/node": "22.15.30",

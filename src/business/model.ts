@@ -79,6 +79,8 @@ export interface Allocation {
   station:string;
   kg:number;
   items:Array<{batch:string;certificate:string;kg:number}>;
+  /** 经由结转单接续到次月的占用；缺省为当月本地来源占用 */
+  carryover?:string;
 }
 export interface ClaimLine {
   batch:string;
@@ -101,6 +103,8 @@ export interface Claim {
   centsPerKilogram:number;
   dueCents:number;
   lines:ClaimLine[];
+  /** 由结转单接续发放时记录来源结转决定；实物签收仍在原月批次上 */
+  carryover?:string;
 }
 export interface StatementLine {
   claim:string;
@@ -152,6 +156,46 @@ export interface PaymentAdjustment {
   registeredAt:string;
   by:string;
 }
+export type CarryStatus='registered'|'confirmed'|'revoked'|'expired';
+export interface CarryLine {
+  batch:string;
+  certificate:string;
+  kg:number;
+}
+export interface CarryDecision {
+  signer:string;
+  at:string;
+  note:string;
+}
+export interface CarryRevocation extends CarryDecision {
+  reason:string;
+  exitedKg:number;
+  issuedKg:number;
+}
+export interface CarryExpiry extends CarryDecision {
+  expiredKg:number;
+}
+export interface Carryover {
+  id:string;
+  station:string;
+  sourceMonth:string;
+  targetMonth:string;
+  agreement:string;
+  purpose:Use;
+  deadline:string;
+  memo:string;
+  lines:CarryLine[];
+  kg:number;
+  registeredAt:string;
+  registeredBy:string;
+  status:CarryStatus;
+  confirmed:CarryDecision|null;
+  revoked:CarryRevocation|null;
+  expired:CarryExpiry|null;
+}
+export interface CarryoverEntry {
+  carryover:Carryover;
+}
 export type Event=
  | {type:'station-added';value:Station}
  | {type:'agreement-added';value:Agreement}
@@ -164,6 +208,10 @@ export type Event=
  | {type:'allocation-reserved';value:Allocation}
  | {type:'allocation-released';allocation:string;note:string}
  | {type:'claim-issued';value:Claim}
+ | {type:'carryover-registered';value:Carryover}
+ | {type:'carryover-confirmed';carryover:string;value:CarryDecision}
+ | {type:'carryover-revoked';carryover:string;value:CarryDecision;reason:string;exitedKg:number;issuedKg:number}
+ | {type:'carryover-expired';carryover:string;value:CarryDecision;expiredKg:number}
  | {type:'statement-issued';value:Statement}
  | {type:'statement-dispatched';statement:string;reference:string;at:string}
  | {type:'statement-received';statement:string;customer:string;code:string;at:string}
@@ -203,6 +251,7 @@ export interface State {
   statements:Map<string,StatementEntry>;
   payments:Map<string,Payment>;
   paymentAdjustments:Map<string,PaymentAdjustment>;
+  carryovers:Map<string,CarryoverEntry>;
 }
 export interface Context {
   actor:Actor;

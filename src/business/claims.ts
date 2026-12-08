@@ -82,7 +82,7 @@ export function release(state:State,{actor}:Context,raw:unknown):Event[]{
   return [{type:'allocation-released',allocation:id,note:label(v.note,'释放原因',400)}];
 }
 
-export function issueClaim(state:State,{actor}:Context,raw:unknown):Event[]{
+export function issueClaim(state:State,{actor,at}:Context,raw:unknown):Event[]{
   const v=fields(raw,['id','allocation']);
   const id=ref(v.id,'凭证号');
   absent(state.claims,id);
@@ -94,6 +94,11 @@ export function issueClaim(state:State,{actor}:Context,raw:unknown):Event[]{
   const agreement=agreementFor(state,demand.agreement,demand.station,demand.month);
   requireValue(!hold.claim&&hold.releasedNote===null,'claim-state','待确认的有效占用才可发放',409);
   requireValue(hold.by!==actor.id,'claim-owner','发放与占用需要不同的经办角色',403);
+  if (allocation.carryover){
+    const carry=present(state.carryovers,allocation.carryover).carryover;
+    requireValue(carry.status==='confirmed','carry-state','结转确认已撤销或过期，不能据此发放凭证',409);
+    requireValue(at.slice(0,10)<=carry.deadline,'carry-deadline','已超过结转划拨截止日，不能发放',409);
+  }
   const lines=allocation.items.map(item=>{
     const current=present(state.certificates,item.certificate);
     requireValue(current.check?.outcome==='approve','claim-proof','证书尚未复核',409);
@@ -103,7 +108,8 @@ export function issueClaim(state:State,{actor}:Context,raw:unknown):Event[]{
     id,allocation:allocation.id,demand:demand.id,station:demand.station,month:demand.month,
     agreement:agreement.id,customer:agreement.customer,purpose:agreement.purpose,
     kg:allocation.kg,centsPerKilogram:agreement.centsPerKilogram,
-    dueCents:product(allocation.kg,agreement.centsPerKilogram,'权益费用'),lines
+    dueCents:product(allocation.kg,agreement.centsPerKilogram,'权益费用'),lines,
+    ...(allocation.carryover?{carryover:allocation.carryover}:{})
   };
   return [{type:'claim-issued',value}];
 }

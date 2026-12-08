@@ -2,7 +2,9 @@ import {digest} from '../core/canonical.js';
 import {ordered,sum} from '../core/input.js';
 import {demandBalance} from '../business/claims.js';
 import {permissions,stationOf} from '../business/directory.js';
-import {supplyBalance} from '../business/supply.js';
+import {batchAccount} from '../business/supply.js';
+import {carryDifferences,type CarryDifference} from './carry.js';
+import {carryUsage,nextMonth} from '../business/carryover.js';
 import {customerPosition} from '../business/payments.js';
 import type {Actor,State} from '../business/model.js';
 
@@ -19,11 +21,11 @@ export function audit(state:State,actor:Actor,station:string,month:string){
   permissions(actor,['finance','administrator','reviewer'],station);
   stationOf(state,station);
   const errors:Indicator[]=[];
+  const carryDifferencesList:CarryDifference[]=[];
   const batches=[...state.batches.values()].filter(x=>x.batch.station===station&&x.batch.month===month);
   const demands=[...state.demands.values()].filter(x=>x.demand.station===station&&x.demand.month===month);
   const claims=[...state.claims.values()].filter(x=>x.station===station&&x.month===month);
   const statements=[...state.statements.values()].filter(x=>x.statement.station===station&&x.statement.month===month);
-  const issuedByBatch=new Map<string,number>();
   for (const claim of claims){
     const agreement=state.agreements.get(claim.agreement);
     add(errors,'contract',claim.id,!agreement||agreement.customer!==claim.customer||
@@ -35,14 +37,57 @@ export function audit(state:State,actor:Actor,station:string,month:string){
       add(errors,'evidence',claim.id,!proof||proof.source.batch!==line.batch||proof.source.method!==line.method||
         proof.source.intensity!==line.intensity||proof.source.evidence!==line.evidence||
         proof.check?.outcome!=='approve','明细与原证书内容或审核记录不一致');
-      issuedByBatch.set(line.batch,sum([issuedByBatch.get(line.batch)??0,line.kg],'批次已发量'));
+    }
+  }
+  // 批次守恒是跨月口径：结转到次月发放的凭证仍引用原月批次，故按全部凭证汇总
+  const issuedByBatchAll=new Map<string,number>();
+  for (const claim of state.claims.values()){
+    for (const line of claim.lines){
+      issuedByBatchAll.set(line.batch,sum([issuedByBatchAll.get(line.batch)??0,line.kg],'批次全部已发量'));
     }
   }
   for (const entry of batches){
-    const balance=supplyBalance(state,entry.batch.id);
-    add(errors,'quantity',entry.batch.id,entry.batch.expectedKg<balance.acceptedKg+balance.heldKg,'签收超过计划');
-    add(errors,'quantity',entry.batch.id,balance.releasedKg>balance.acceptedKg,'释放量高于签收量');
-    add(errors,'quantity',entry.batch.id,balance.claimedKg!==(issuedByBatch.get(entry.batch.id)??0),'台账占用与实际发放不一致');
+    const account=batchAccount(state,entry.batch.id);
+    add(errors,'quantity',entry.batch.id,entry.batch.expectedKg<account.acceptedKg+account.heldKg,'签收超过计划');
+    add(errors,'quantity',entry.batch.id,account.releasedKg>account.acceptedKg,'释放量高于签收量');
+    const issuedOnBatch=account.claimedKg+account.carryClaimedKg+account.terminalClaimedKg;
+    add(errors,'quantity',entry.batch.id,issuedOnBatch!==(issuedByBatchAll.get(entry.batch.id)??0),
+      '台账占用与实际发放不一致');
+    const disposition=account.freeKg+account.reservedKg+account.claimedKg+account.carryOutKg+
+      account.terminalClaimedKg+account.revokedExitedKg+account.expiredZeroedKg;
+    add(errors,'quantity',entry.batch.id,disposition!==account.releasedKg,
+      '批次量在可用、占用、结转、撤销退出、过期归零之间不守恒');
+  }
+  // 结转单核对：来源、约定、月序与撤销/过期数量
+  const carryInScope=[...state.carryovers.values()].map(e=>e.carryover)
+    .filter(c=>c.station===station&&(c.sourceMonth===month||c.targetMonth===month))
+    .sort((a,b)=>ordered(a.id,b.id));
+  for (const carry of carryInScope){
+    add(errors,'quantity',carry.id,carry.kg!==sum(carry.lines.map(l=>l.kg),'结转来源行'),'结转合计与明确来源行不一致');
+    add(errors,'quantity',carry.id,carry.targetMonth!==nextMonth(carry.sourceMonth),'结转目标月不是原月的后一业务月');
+    const agreement=state.agreements.get(carry.agreement);
+    add(errors,'contract',carry.id,!agreement||agreement.station!==station||agreement.purpose!==carry.purpose,
+      '结转用途与原约定不一致');
+    for (const line of carry.lines){
+      const batchEntry=state.batches.get(line.batch);
+      const proof=state.certificates.get(line.certificate);
+      add(errors,'evidence',carry.id,!batchEntry||batchEntry.batch.station!==station||
+        batchEntry.batch.month!==carry.sourceMonth||batchEntry.releasedCertificate!==line.certificate,
+        '结转来源批次或证书无法对应原月已发布签收');
+      add(errors,'evidence',carry.id,!proof||proof.check?.outcome!=='approve','结转来源证书未经复核批准');
+    }
+    const usage=carryUsage(state,carry);
+    if (carry.status==='revoked'&&carry.revoked){
+      add(errors,'quantity',carry.id,carry.revoked.issuedKg!==usage.claimedKg,
+        '撤销记录保留的已发量与现存凭证不一致');
+      add(errors,'quantity',carry.id,carry.revoked.exitedKg!==carry.kg-carry.revoked.issuedKg,
+        '撤销退出量与结转份额不守恒');
+      carryDifferencesList.push(...carryDifferences(state,carry));
+    }
+    if (carry.status==='expired'&&carry.expired){
+      add(errors,'quantity',carry.id,carry.expired.expiredKg!==carry.kg-usage.claimedKg,
+        '过期归零量与结转份额不守恒');
+    }
   }
   for (const entry of demands){
     const balance=demandBalance(state,entry.demand.id);
@@ -69,7 +114,9 @@ export function audit(state:State,actor:Actor,station:string,month:string){
   }
   return {
     station,month,balanced:!errors.length,
-    counts:{batches:batches.length,demands:demands.length,claims:claims.length,statements:statements.length},
+    counts:{batches:batches.length,demands:demands.length,claims:claims.length,statements:statements.length,
+      carryovers:carryInScope.length},
+    carryDifferences:carryDifferencesList.sort((a,b)=>ordered(a.claim,b.claim)),
     errors:errors.sort((a,b)=>ordered(a.kind,b.kind)||ordered(a.entry,b.entry)||ordered(a.reason,b.reason))
   };
 }

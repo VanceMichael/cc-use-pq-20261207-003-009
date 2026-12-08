@@ -2,6 +2,7 @@ import {digest} from '../core/canonical.js';
 import {ordered,present,product,requireValue,sum} from '../core/input.js';
 import {permissions} from '../business/directory.js';
 import {supplyBalance} from '../business/supply.js';
+import {carryEvidence} from './carry.js';
 import type {Actor,Certificate,Intake,State} from '../business/model.js';
 
 interface Copy {
@@ -90,11 +91,24 @@ export function packet(state:State,actor:Actor,id:string){
       'line-proof','结算条目已偏离冻结凭证',500);
     return receipt;
   });
+  // 账单若含结转接续的凭证，导出结转单、两次决定（确认与撤销/过期）、
+  // 原月签收批次与原月结算单，保证账单可同时追溯原月签收和结转决定。
+  const carryIds=[...new Set(statement.lines
+    .map(line=>state.claims.get(line.claim)?.carryover)
+    .filter((value):value is string=>typeof value==='string'))].sort(ordered);
+  const carryovers=carryIds.map(id=>carryEvidence(state,id));
+  const sourceMonths=new Set(carryovers.map(c=>c.sourceMonth));
+  const sourceStatements=[...state.statements.values()]
+    .filter(entry=>entry.statement.station===statement.station&&
+      sourceMonths.has(entry.statement.month)&&entry.statement.id!==statement.id)
+    .map(entry=>({id:entry.statement.id,month:entry.statement.month}))
+    .sort((a,b)=>ordered(a.month,b.month)||ordered(a.id,b.id));
   const document={
     schema:1,
     statement,
     claims,
-    sourceBatches:[...seen.values()].sort((a,b)=>ordered(a.batch,b.batch))
+    sourceBatches:[...seen.values()].sort((a,b)=>ordered(a.batch,b.batch)),
+    ...(carryovers.length?{carryovers,sourceStatements}:{})
   };
   return {document,fingerprint:digest(document)};
 }

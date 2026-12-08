@@ -2,7 +2,7 @@ import {permissions} from '../business/directory.js';
 import type {Actor,Event,State} from '../business/model.js';
 import {ordered,present,requireValue,selected} from '../core/input.js';
 
-export const subjects=['batch','demand','claim','statement'] as const;
+export const subjects=['batch','demand','claim','statement','carryover'] as const;
 export type Subject=typeof subjects[number];
 
 export interface JournalLine {
@@ -21,6 +21,7 @@ interface Links {
   claim:Set<string>;
   statement:Set<string>;
   payment:Set<string>;
+  carryover:Set<string>;
 }
 
 function links():Links{
@@ -31,7 +32,8 @@ function links():Links{
     allocation:new Set(),
     claim:new Set(),
     statement:new Set(),
-    payment:new Set()
+    payment:new Set(),
+    carryover:new Set()
   };
 }
 
@@ -81,6 +83,23 @@ function fromStatement(state:State,id:string){
   return chain;
 }
 
+function fromCarryover(state:State,id:string){
+  const chain=links();
+  const carry=present(state.carryovers,id).carryover;
+  chain.carryover.add(id);
+  for (const line of carry.lines){
+    chain.batch.add(line.batch);
+    chain.certificate.add(line.certificate);
+  }
+  for (const hold of state.allocations.values()){
+    if (hold.allocation.carryover!==id) continue;
+    chain.allocation.add(hold.allocation.id);
+    chain.demand.add(hold.allocation.demand);
+    if (hold.claim) addClaim(state,chain,hold.claim);
+  }
+  return chain;
+}
+
 function target(state:State,subject:Subject,id:string){
   if (subject==='batch') return {
     station:present(state.batches,id).batch.station,
@@ -93,6 +112,10 @@ function target(state:State,subject:Subject,id:string){
   if (subject==='statement') return {
     station:present(state.statements,id).statement.station,
     chain:fromStatement(state,id)
+  };
+  if (subject==='carryover') return {
+    station:present(state.carryovers,id).carryover.station,
+    chain:fromCarryover(state,id)
   };
   const chain=links();
   addClaim(state,chain,id);
@@ -110,6 +133,10 @@ function match(chain:Links,event:Event){
     case 'allocation-reserved': return chain.allocation.has(event.value.id);
     case 'allocation-released': return chain.allocation.has(event.allocation);
     case 'claim-issued': return chain.claim.has(event.value.id);
+    case 'carryover-registered': return chain.carryover.has(event.value.id);
+    case 'carryover-confirmed':
+    case 'carryover-revoked':
+    case 'carryover-expired': return chain.carryover.has(event.carryover);
     case 'statement-issued': return chain.statement.has(event.value.id);
     case 'statement-dispatched':
     case 'statement-received': return chain.statement.has(event.statement);
